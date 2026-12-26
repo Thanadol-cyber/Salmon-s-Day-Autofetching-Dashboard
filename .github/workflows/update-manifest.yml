@@ -118,6 +118,9 @@ jobs:
                   # Trim trailing empty rows to keep JSON compact
                   while rows and all(c == "" for c in rows[-1]):
                       rows.pop()
+                  # เก็บเฉพาะรายการ void/ยกเลิก ตัดออเดอร์ปกติออก
+                  if p.name.lower().startswith("void"):
+                      rows = [r for r in rows if "Order Success" not in r]
                   compiled_items.append({
                       "filePath": p.as_posix(),
                       "rows": rows,
