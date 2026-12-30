@@ -1726,7 +1726,7 @@
     </script>
 
     <script type="text/babel">
-        const { useState, useCallback, useEffect } = React;
+        const { useState, useCallback, useEffect, useMemo, useRef } = React;
 
         const IconWrapper = ({ size = 24, className = '', fill = 'none', children }) => (
           <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill={fill} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}>
@@ -1848,10 +1848,10 @@
                 const labels = activeMonths.map(mk => monthLabels[mk]);
                 
                 const topCategories = Object.entries(categories)
-                    .map(([name, catData], idx) => ({ 
+                    .map(([name, catData]) => ({ 
                         name, 
                         totalNet: catData.total.Total.net,
-                        color: getCategoryColor(idx).chartColor,
+                        color: getCategoryColor(catData.colorIdx).chartColor,
                         catData
                     }))
                     .sort((a, b) => b.totalNet - a.totalNet)
@@ -1889,176 +1889,125 @@
             );
         };
 
-        const App = () => {
-          const [logo, setLogo] = useState(null);
-          const [isDragging, setIsDragging] = useState(false);
-          const [isExporting, setIsExporting] = useState(false); 
-          const [reportData, setReportData] = useState(null);
-          const [viewMode, setViewMode] = useState('weekly'); 
-          const [selectedMonthKey, setSelectedMonthKey] = useState('');
-          const [currentBranchName, setCurrentBranchName] = useState(window.currentSelectedBranch || 'รวมทุกสาขา');
-
-          useEffect(() => {
-            const defaultLogo = new window.Image();
-            defaultLogo.onload = () => setLogo('./Logo.jpg'); 
-            defaultLogo.onerror = () => {
-              const defaultLogoLower = new window.Image();
-              defaultLogoLower.onload = () => setLogo('./logo.jpg');
-              defaultLogoLower.src = './logo.jpg';
-            };
-            defaultLogo.src = './Logo.jpg';
-            
-            const syncCategoryData = (dataArr = window.allCategoryRows) => {
-                if (!dataArr || dataArr.length === 0) {
-                    setReportData(null);
-                    return;
-                }
-                const allParsed = [];
-                dataArr.forEach(rawRows => {
-                    const parsed = process2DArray(rawRows);
-                    if (parsed && parsed.length > 0) allParsed.push(parsed);
-                });
-                if (allParsed.length > 0) {
-                    generatePivotData(allParsed);
-                    const emptySt = document.getElementById('emptyState');
-                    if(emptySt) emptySt.classList.add('hidden');
-                } else {
-                    setReportData(null);
-                }
-            };
-
-            window.triggerCategoryRender = syncCategoryData;
-            if (window.allCategoryRows && window.allCategoryRows.length > 0) syncCategoryData(window.allCategoryRows);
-            
-            const handleUpdate = () => syncCategoryData(window.allCategoryRows);
-            const handleBranchChange = () => {
-                setCurrentBranchName(window.currentSelectedBranch);
-                syncCategoryData(window.allCategoryRows);
-            };
-
-            window.addEventListener('updateCategoryReact', handleUpdate);
-            window.addEventListener('branchChanged', handleBranchChange);
-            
-            return () => {
-                delete window.triggerCategoryRender;
-                window.removeEventListener('updateCategoryReact', handleUpdate);
-                window.removeEventListener('branchChanged', handleBranchChange);
+        // ===== ตัวกรอง Category Report: ฟังก์ชันเตรียมข้อมูล =====
+        const process2DArray = (rows) => {
+          let headerIndex = -1;
+          for (let i = 0; i < Math.min(20, rows.length); i++) {
+            const rowStr = (rows[i] || []).map(c => c !== undefined && c !== null ? c.toString().replace(/[\s\uFEFF\u200B]/g, '') : '').join('').toLowerCase();
+            if ((rowStr.includes('วันที่') || rowStr.includes('date')) && (rowStr.includes('ชื่อสินค้า') || rowStr.includes('รายการ') || rowStr.includes('item'))) {
+              headerIndex = i; break;
             }
-          }, []);
+          }
+          if (headerIndex === -1) return null;
+          const headers = rows[headerIndex].map(h => (h || '').toString().trim());
+          const data = [];
+          for (let i = headerIndex + 1; i < rows.length; i++) {
+            const row = rows[i];
+            if (!row || row.length === 0 || !row.some(cell => cell !== undefined && cell !== null && cell !== '')) continue;
+            let rowObj = {};
+            headers.forEach((header, index) => { rowObj[header] = row[index] !== undefined ? row[index] : ''; });
+            data.push(rowObj);
+          }
+          return data.length > 0 ? data : null;
+        };
 
-          const handleLogoUpload = (e) => {
-            const file = e.target.files[0];
-            if (file && file.type.startsWith('image/')) {
-              const reader = new FileReader();
-              reader.onload = (event) => setLogo(event.target.result);
-              reader.readAsDataURL(file);
-            }
-          };
+        // แปลงวันที่จาก Excel/CSV ให้เป็น 'YYYY-MM-DD' เพื่อเทียบช่วงวันที่ได้ตรง ๆ
+        const toIsoDate = (rawDate) => {
+          let day, month, year;
+          if (typeof rawDate === 'number') {
+            const d = new Date(Math.round((rawDate - 25569) * 86400 * 1000));
+            day = d.getUTCDate(); month = d.getUTCMonth() + 1; year = d.getUTCFullYear();
+          } else {
+            const parts = (rawDate || '').toString().trim().split(' ')[0].split(/[-/]/).map(p => parseInt(p, 10));
+            if (parts.length >= 3) [day, month, year] = parts[0] > 31 ? [parts[2], parts[1], parts[0]] : parts;
+            else if (parts.length === 2) { [day, month] = parts; year = new Date().getFullYear(); }
+          }
+          if (!day || !month || !year) return null;
+          if (year > 2500) year -= 543;
+          if (year < 100) year += 2000;
+          return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+        };
 
-          const removeLogo = () => setLogo(null);
-          const handleDragOver = (e) => { e.preventDefault(); setIsDragging(true); };
-          const handleDragLeave = (e) => { e.preventDefault(); setIsDragging(false); };
-          const handleDrop = (e) => { e.preventDefault(); setIsDragging(false); if (e.dataTransfer.files.length > 0) window.handleGlobalFiles(e.dataTransfer.files); };
-          const handleFileSelect = (e) => { if (e.target.files.length > 0) window.handleGlobalFiles(e.target.files); };
-          const resetData = () => { setReportData(null); window.allCategoryRows = []; };
+        // รวมทุกไฟล์ category เป็นรายการแบน 1 แถว = 1 วัน/สาขา/หมวด/เมนู (อ่านครั้งเดียว แล้วกรองซ้ำได้เร็ว)
+        const buildFacts = (files) => {
+          const toNumber = (v) => parseFloat((v || '0').toString().replace(/,/g, '')) || 0;
+          const facts = [];
+          (files || []).forEach(rawRows => {
+            (process2DArray(rawRows) || []).forEach(row => {
+              const item = (row['ชื่อสินค้า'] || '').toString().trim();
+              const date = toIsoDate(row['วันที่']);
+              if (!item || !date || item.includes('เทสระบบ')) return; // แถว Total ไม่มีชื่อสินค้า จึงถูกข้าม
+              facts.push({
+                date, item,
+                category: (row['หมวดสินค้า'] || '').toString().trim() || 'ไม่มีหมวดหมู่',
+                branch: (row['สาขา'] || '').toString().trim() || 'ไม่ระบุสาขา',
+                qty: toNumber(row['จำนวนการขาย']),
+                net: toNumber(row['ราคาสุทธิ'])
+              });
+            });
+          });
+          return facts;
+        };
 
-          const process2DArray = (rows) => {
-            let headerIndex = -1;
-            for (let i = 0; i < Math.min(20, rows.length); i++) {
-              const rowStr = (rows[i] || []).map(c => c !== undefined && c !== null ? c.toString().replace(/[\s\uFEFF\u200B]/g, '') : '').join('').toLowerCase();
-              if ((rowStr.includes('วันที่') || rowStr.includes('date')) && (rowStr.includes('ชื่อสินค้า') || rowStr.includes('รายการ') || rowStr.includes('item'))) {
-                headerIndex = i; break;
-              }
-            }
-            if (headerIndex === -1) return null;
-            const headers = rows[headerIndex].map(h => (h || '').toString().trim());
-            const data = [];
-            for (let i = headerIndex + 1; i < rows.length; i++) {
-              const row = rows[i];
-              if (!row || row.length === 0 || !row.some(cell => cell !== undefined && cell !== null && cell !== '')) continue;
-              let rowObj = {};
-              headers.forEach((header, index) => { rowObj[header] = row[index] !== undefined ? row[index] : ''; });
-              data.push(rowObj);
-            }
-            return data.length > 0 ? data : null;
-          };
+        const normalizeText = (t) => t.normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim();
 
-          const generatePivotData = (arrayOfDataArrays) => {
+        const TH_MONTHS = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
+        const formatThaiDate = (iso) => {
+          const [y, m, d] = iso.split('-').map(Number);
+          return `${d} ${TH_MONTHS[m - 1]} ${y}`;
+        };
+        const addDays = (iso, n) => {
+          const d = new Date(`${iso}T00:00:00Z`);
+          d.setUTCDate(d.getUTCDate() + n);
+          return d.toISOString().slice(0, 10);
+        };
+        const monthEnd = (mk) => {
+          const [y, m] = mk.split('-').map(Number);
+          return `${mk}-${String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, '0')}`;
+        };
+
+        // สร้างตาราง pivot จากรายการที่กรองแล้ว
+        // periodFacts = ทุกรายการในช่วงวันที่ (ก่อนกรองหมวด/เมนู) ใช้กำหนดคอลัมน์เดือนและสัปดาห์
+        const buildReport = (facts, periodFacts, categoryOrder) => {
             const pivot = {};
             const grandTotal = { Total: { qty: 0, net: 0 }, months: {} };
             const monthStats = {};
-            let hasDataForBranch = false;
 
-            arrayOfDataArrays.forEach(data => {
-                data.forEach(row => {
-                  let rawDate = row['วันที่'];
-                  const itemName = (row['ชื่อสินค้า'] || '').toString().trim();
-                  let category = (row['หมวดสินค้า'] || '').toString().trim() || 'ไม่มีหมวดหมู่';
-                  let branch = (row['สาขา'] || '').toString().trim() || 'ไม่ระบุสาขา';
-                  
-                  if (window.currentSelectedBranch !== 'รวมทุกสาขา' && branch !== window.currentSelectedBranch) return;
-
-                  const qtyStr = (row['จำนวนการขาย'] || '0').toString().replace(/,/g, '');
-                  const netStr = (row['ราคาสุทธิ'] || '0').toString().replace(/,/g, '');
-                  const qty = parseFloat(qtyStr || 0);
-                  const net = parseFloat(netStr || 0);
-
-                  if (rawDate === undefined || rawDate === '' || !itemName || itemName.includes('เทสระบบ')) return;
-                  
-                  hasDataForBranch = true;
-                  let day, month, year;
-                  if (typeof rawDate === 'number') {
-                      let d = new Date(Math.round((rawDate - 25569) * 86400 * 1000));
-                      day = d.getDate(); month = d.getMonth() + 1; year = d.getFullYear();
-                  } else {
-                      let dateStr = rawDate.toString().trim().split(' ')[0];
-                      const parts = dateStr.split(/[-/]/);
-                      if (parts.length >= 3) {
-                          if (parts[0].length === 4) { year = parseInt(parts[0], 10); month = parseInt(parts[1], 10); day = parseInt(parts[2], 10); } 
-                          else { day = parseInt(parts[0], 10); month = parseInt(parts[1], 10); year = parseInt(parts[2], 10); }
-                      } else if (parts.length === 2) { day = parseInt(parts[0], 10); month = parseInt(parts[1], 10); year = new Date().getFullYear(); } 
-                      else return;
-                  }
-
-                  if (year > 2500) year -= 543; if (year < 100) year += 2000;
-                  if (isNaN(day) || isNaN(month)) return; 
-                  
-                  const monthKey = `${year}-${month.toString().padStart(2, '0')}`;
-                  let week = 'W5';
-                  if (day >= 1 && day <= 7) week = 'W1'; else if (day >= 8 && day <= 14) week = 'W2';
-                  else if (day >= 15 && day <= 21) week = 'W3'; else if (day >= 22 && day <= 28) week = 'W4';
-                  
-                  if (!monthStats[monthKey]) monthStats[monthKey] = { min: day, max: day, year, month };
-                  else { if (day < monthStats[monthKey].min) monthStats[monthKey].min = day; if (day > monthStats[monthKey].max) monthStats[monthKey].max = day; }
-
-                  if (!grandTotal.months[monthKey]) grandTotal.months[monthKey] = { Total: {qty:0, net:0}, weeks: { W1:{qty:0, net:0}, W2:{qty:0, net:0}, W3:{qty:0, net:0}, W4:{qty:0, net:0}, W5:{qty:0, net:0} } };
-                  if (!pivot[category]) pivot[category] = { items: {}, total: { Total: {qty:0, net:0}, months: {} } };
-                  if (!pivot[category].total.months[monthKey]) pivot[category].total.months[monthKey] = { Total: {qty:0, net:0}, weeks: { W1:{qty:0, net:0}, W2:{qty:0, net:0}, W3:{qty:0, net:0}, W4:{qty:0, net:0}, W5:{qty:0, net:0} } };
-                  if (!pivot[category].items[itemName]) pivot[category].items[itemName] = { Total: {qty:0, net:0}, months: {} };
-                  if (!pivot[category].items[itemName].months[monthKey]) pivot[category].items[itemName].months[monthKey] = { Total: {qty:0, net:0}, weeks: { W1:{qty:0, net:0}, W2:{qty:0, net:0}, W3:{qty:0, net:0}, W4:{qty:0, net:0}, W5:{qty:0, net:0} } };
-
-                  pivot[category].items[itemName].months[monthKey].weeks[week].qty += qty; pivot[category].items[itemName].months[monthKey].weeks[week].net += net;
-                  pivot[category].items[itemName].months[monthKey].Total.qty += qty; pivot[category].items[itemName].months[monthKey].Total.net += net;
-                  pivot[category].items[itemName].Total.qty += qty; pivot[category].items[itemName].Total.net += net;
-
-                  pivot[category].total.months[monthKey].weeks[week].qty += qty; pivot[category].total.months[monthKey].weeks[week].net += net;
-                  pivot[category].total.months[monthKey].Total.qty += qty; pivot[category].total.months[monthKey].Total.net += net;
-                  pivot[category].total.Total.qty += qty; pivot[category].total.Total.net += net;
-
-                  grandTotal.months[monthKey].weeks[week].qty += qty; grandTotal.months[monthKey].weeks[week].net += net;
-                  grandTotal.months[monthKey].Total.qty += qty; grandTotal.months[monthKey].Total.net += net;
-                  grandTotal.Total.qty += qty; grandTotal.Total.net += net;
-                });
+            periodFacts.forEach(({ date }) => {
+              const [year, month, day] = date.split('-').map(Number);
+              const monthKey = date.slice(0, 7);
+              const st = monthStats[monthKey];
+              if (!st) monthStats[monthKey] = { min: day, max: day, year, month };
+              else { st.min = Math.min(st.min, day); st.max = Math.max(st.max, day); }
             });
-
-            if (!hasDataForBranch) {
-                setReportData(null);
-                return;
-            }
 
             let activeMonths = Object.keys(monthStats).sort();
             if (activeMonths.length > 12) activeMonths = activeMonths.slice(activeMonths.length - 12);
-            
+
+            facts.forEach(({ date, category, item: itemName, qty, net }) => {
+              const monthKey = date.slice(0, 7);
+              if (!activeMonths.includes(monthKey)) return;
+              const week = `W${Math.min(5, Math.ceil(Number(date.slice(8)) / 7))}`;
+
+              if (!grandTotal.months[monthKey]) grandTotal.months[monthKey] = { Total: {qty:0, net:0}, weeks: { W1:{qty:0, net:0}, W2:{qty:0, net:0}, W3:{qty:0, net:0}, W4:{qty:0, net:0}, W5:{qty:0, net:0} } };
+              if (!pivot[category]) pivot[category] = { items: {}, total: { Total: {qty:0, net:0}, months: {} } };
+              if (!pivot[category].total.months[monthKey]) pivot[category].total.months[monthKey] = { Total: {qty:0, net:0}, weeks: { W1:{qty:0, net:0}, W2:{qty:0, net:0}, W3:{qty:0, net:0}, W4:{qty:0, net:0}, W5:{qty:0, net:0} } };
+              if (!pivot[category].items[itemName]) pivot[category].items[itemName] = { Total: {qty:0, net:0}, months: {} };
+              if (!pivot[category].items[itemName].months[monthKey]) pivot[category].items[itemName].months[monthKey] = { Total: {qty:0, net:0}, weeks: { W1:{qty:0, net:0}, W2:{qty:0, net:0}, W3:{qty:0, net:0}, W4:{qty:0, net:0}, W5:{qty:0, net:0} } };
+
+              pivot[category].items[itemName].months[monthKey].weeks[week].qty += qty; pivot[category].items[itemName].months[monthKey].weeks[week].net += net;
+              pivot[category].items[itemName].months[monthKey].Total.qty += qty; pivot[category].items[itemName].months[monthKey].Total.net += net;
+              pivot[category].items[itemName].Total.qty += qty; pivot[category].items[itemName].Total.net += net;
+
+              pivot[category].total.months[monthKey].weeks[week].qty += qty; pivot[category].total.months[monthKey].weeks[week].net += net;
+              pivot[category].total.months[monthKey].Total.qty += qty; pivot[category].total.months[monthKey].Total.net += net;
+              pivot[category].total.Total.qty += qty; pivot[category].total.Total.net += net;
+
+              grandTotal.months[monthKey].weeks[week].qty += qty; grandTotal.months[monthKey].weeks[week].net += net;
+              grandTotal.months[monthKey].Total.qty += qty; grandTotal.months[monthKey].Total.net += net;
+              grandTotal.Total.qty += qty; grandTotal.Total.net += net;
+            });
+
             const monthLabels = {};
             activeMonths.forEach(mk => {
                 const st = monthStats[mk];
@@ -2090,29 +2039,187 @@
               });
 
               sortedPivot[catKey] = {
+                colorIdx: categoryOrder.indexOf(catKey),
                 total: pivot[catKey].total,
                 maxMetrics: maxMetrics,
                 items: Object.keys(catItems).sort((a, b) => catItems[b].Total.qty - catItems[a].Total.qty).reduce((obj, itemKey) => { obj[itemKey] = catItems[itemKey]; return obj; }, {})
               };
             });
 
-            setReportData({ categories: sortedPivot, grandTotal, activeMonths, monthLabels, monthStats });
-            if (activeMonths.length > 0) setSelectedMonthKey(activeMonths[activeMonths.length - 1]);
+            return { categories: sortedPivot, grandTotal, activeMonths, monthLabels, monthStats };
+        };
+
+        // Dropdown เลือกได้หลายหมวด: options มีเฉพาะหมวดที่มียอดจริงในช่วงวันที่/สาขานั้น, selected = null คือทุกหมวด
+        const CategoryPicker = ({ options, selected, onChange }) => {
+          const [open, setOpen] = useState(false);
+          const [query, setQuery] = useState('');
+          const boxRef = useRef(null);
+
+          useEffect(() => {
+            if (!open) return;
+            const close = (e) => { if (e.key === 'Escape' || (e.type === 'mousedown' && !boxRef.current.contains(e.target))) setOpen(false); };
+            document.addEventListener('mousedown', close);
+            document.addEventListener('keydown', close);
+            return () => { document.removeEventListener('mousedown', close); document.removeEventListener('keydown', close); };
+          }, [open]);
+
+          const isOn = (name) => !selected || selected.includes(name);
+          const toggle = (name) => {
+            const current = selected || options.map(o => o.name);
+            const next = current.includes(name) ? current.filter(n => n !== name) : [...current, name];
+            onChange(options.every(o => next.includes(o.name)) ? null : next);
           };
+          const activeCount = options.filter(o => isOn(o.name)).length;
+          const shown = options.filter(o => normalizeText(o.name).includes(normalizeText(query)));
+
+          return (
+            <div ref={boxRef} className="relative">
+              <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="w-full flex items-center justify-between gap-2 border border-gray-300 bg-white rounded-lg px-3 py-2 text-sm font-medium text-gray-700 shadow-sm">
+                <span>{selected ? `เลือก ${activeCount} จาก ${options.length} หมวด` : `ทุกหมวด (${options.length})`}</span>
+                <i className="fas fa-chevron-down text-xs text-gray-400"></i>
+              </button>
+              {open && (
+                <div className="absolute left-0 mt-1 w-full min-w-[280px] bg-white border border-gray-200 rounded-lg shadow-xl z-40">
+                  <div className="p-2 border-b border-gray-100">
+                    <input autoFocus type="text" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="พิมพ์ชื่อหมวด" className="w-full border border-gray-300 rounded-md px-2 py-1.5 text-sm" />
+                    <div className="flex gap-4 mt-2 text-xs font-bold">
+                      <button type="button" onClick={() => onChange(null)} className="text-blue-600 hover:underline">เลือกทั้งหมด</button>
+                      <button type="button" onClick={() => onChange([])} className="text-gray-500 hover:underline">ไม่เลือกเลย</button>
+                    </div>
+                  </div>
+                  <div className="max-h-72 overflow-y-auto p-1">
+                    {shown.map(o => (
+                      <label key={o.name} className="flex items-center gap-2 px-2 py-1.5 rounded hover:bg-gray-50 cursor-pointer text-sm">
+                        <input type="checkbox" checked={isOn(o.name)} onChange={() => toggle(o.name)} className="w-4 h-4" />
+                        <span className="flex-1 text-gray-800">{o.name}</span>
+                        <span className="text-xs text-gray-500">{Math.round(o.net).toLocaleString('th-TH')} บาท</span>
+                      </label>
+                    ))}
+                    {shown.length === 0 && <p className="p-3 text-sm text-gray-500">ไม่พบหมวดนี้ในช่วงวันที่เลือก</p>}
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        };
+
+        const App = () => {
+          const [logo, setLogo] = useState(null);
+          const [isDragging, setIsDragging] = useState(false);
+          const [isExporting, setIsExporting] = useState(false); 
+          const [facts, setFacts] = useState([]);
+          const [viewMode, setViewMode] = useState('weekly'); 
+          const [pickedMonthKey, setSelectedMonthKey] = useState('');
+          const [currentBranchName, setCurrentBranchName] = useState(window.currentSelectedBranch || 'รวมทุกสาขา');
+
+          // ----- ตัวกรอง -----
+          const [dateFrom, setDateFrom] = useState('');           // '' = ไม่จำกัด
+          const [dateTo, setDateTo] = useState('');
+          const [selectedCats, setSelectedCats] = useState(null); // null = ทุกหมวด
+          const [searchInput, setSearchInput] = useState('');
+          const [searchTerm, setSearchTerm] = useState('');
+
+          useEffect(() => { // รอพิมพ์จบ 250ms ค่อยคำนวณ
+            const t = setTimeout(() => setSearchTerm(normalizeText(searchInput)), 250);
+            return () => clearTimeout(t);
+          }, [searchInput]);
+
+          // ลำดับการกรอง: สาขา -> ช่วงวันที่ -> หมวด -> ชื่อเมนู
+          const branchFacts = useMemo(() => currentBranchName === 'รวมทุกสาขา' ? facts : facts.filter(f => f.branch === currentBranchName), [facts, currentBranchName]);
+          const dataMonths = useMemo(() => [...new Set(branchFacts.map(f => f.date.slice(0, 7)))].sort(), [branchFacts]);
+          const [firstDate, lastDate] = useMemo(() => branchFacts.reduce(([a, b], f) => [!a || f.date < a ? f.date : a, f.date > b ? f.date : b], ['', '']), [branchFacts]);
+          const categoryOrder = useMemo(() => [...new Set(branchFacts.map(f => f.category))].sort(), [branchFacts]);
+          const periodFacts = useMemo(() => branchFacts.filter(f => (!dateFrom || f.date >= dateFrom) && (!dateTo || f.date <= dateTo)), [branchFacts, dateFrom, dateTo]);
+          const categoryOptions = useMemo(() => {
+            const totals = {};
+            periodFacts.forEach(f => {
+              const t = totals[f.category] || (totals[f.category] = { name: f.category, qty: 0, net: 0 });
+              t.qty += f.qty; t.net += f.net;
+            });
+            return Object.values(totals).filter(t => t.qty !== 0 || t.net !== 0).sort((a, b) => b.net - a.net);
+          }, [periodFacts]);
+          const categoryFacts = useMemo(() => selectedCats ? periodFacts.filter(f => selectedCats.includes(f.category)) : periodFacts, [periodFacts, selectedCats]);
+          const menuNames = useMemo(() => [...new Set(categoryFacts.map(f => f.item))].sort((a, b) => a.localeCompare(b, 'th')), [categoryFacts]);
+          const matchedMenus = useMemo(() => {
+            const words = searchTerm.split(' ').filter(Boolean);
+            return new Set(menuNames.filter(name => { const n = normalizeText(name); return words.every(w => n.includes(w)); }));
+          }, [menuNames, searchTerm]);
+          const reportData = useMemo(() => {
+            if (branchFacts.length === 0) return null;
+            return buildReport(categoryFacts.filter(f => matchedMenus.has(f.item)), periodFacts, categoryOrder);
+          }, [branchFacts, periodFacts, categoryFacts, matchedMenus, categoryOrder]);
+          const activeMonths = reportData ? reportData.activeMonths : [];
+          const selectedMonthKey = activeMonths.includes(pickedMonthKey) ? pickedMonthKey : (activeMonths[activeMonths.length - 1] || '');
+
+          const applyRange = (from, to) => {
+            setDateFrom(from); setDateTo(to);
+            const a = from || firstDate, b = to || lastDate;
+            setViewMode(a.slice(0, 7) === b.slice(0, 7) ? 'weekly' : 'monthly'); // ข้ามเดือน = แยกคอลัมน์รายเดือน
+          };
+          const clearFilters = () => { applyRange('', ''); setSelectedCats(null); setSearchInput(''); };
+
+          useEffect(() => {
+            const defaultLogo = new window.Image();
+            defaultLogo.onload = () => setLogo('./Logo.jpg'); 
+            defaultLogo.onerror = () => {
+              const defaultLogoLower = new window.Image();
+              defaultLogoLower.onload = () => setLogo('./logo.jpg');
+              defaultLogoLower.src = './logo.jpg';
+            };
+            defaultLogo.src = './Logo.jpg';
+            
+            const syncCategoryData = (dataArr = window.allCategoryRows) => {
+                const nextFacts = buildFacts(dataArr);
+                setFacts(nextFacts);
+                if (nextFacts.length > 0) {
+                    const emptySt = document.getElementById('emptyState');
+                    if(emptySt) emptySt.classList.add('hidden');
+                }
+            };
+
+            window.triggerCategoryRender = syncCategoryData;
+            if (window.allCategoryRows && window.allCategoryRows.length > 0) syncCategoryData(window.allCategoryRows);
+            
+            const handleUpdate = () => syncCategoryData(window.allCategoryRows);
+            const handleBranchChange = () => {
+                setCurrentBranchName(window.currentSelectedBranch); // คงตัวกรองไว้ เพื่อเทียบหมวด/ช่วงวันเดียวกันข้ามสาขาได้
+            };
+
+            window.addEventListener('updateCategoryReact', handleUpdate);
+            window.addEventListener('branchChanged', handleBranchChange);
+            
+            return () => {
+                delete window.triggerCategoryRender;
+                window.removeEventListener('updateCategoryReact', handleUpdate);
+                window.removeEventListener('branchChanged', handleBranchChange);
+            }
+          }, []);
+
+          const handleLogoUpload = (e) => {
+            const file = e.target.files[0];
+            if (file && file.type.startsWith('image/')) {
+              const reader = new FileReader();
+              reader.onload = (event) => setLogo(event.target.result);
+              reader.readAsDataURL(file);
+            }
+          };
+
+          const removeLogo = () => setLogo(null);
+          const handleDragOver = (e) => { e.preventDefault(); setIsDragging(true); };
+          const handleDragLeave = (e) => { e.preventDefault(); setIsDragging(false); };
+          const handleDrop = (e) => { e.preventDefault(); setIsDragging(false); if (e.dataTransfer.files.length > 0) window.handleGlobalFiles(e.dataTransfer.files); };
+          const handleFileSelect = (e) => { if (e.target.files.length > 0) window.handleGlobalFiles(e.target.files); };
+          const resetData = () => { setFacts([]); window.allCategoryRows = []; };
 
           const getWeekLabels = (monthKey, stats) => {
             const st = stats[monthKey];
             if (!st) return [{ id: 'W1', label: '1-7' }];
-            const maxDay = st.max;
-            const thMonths = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
-            const mSuffix = ` ${thMonths[st.month - 1]}`;
+            const mSuffix = ` ${TH_MONTHS[st.month - 1]}`;
             const activeWeeks = [];
-            if (maxDay >= 1) activeWeeks.push({ id: 'W1', label: `1-${Math.min(7, maxDay)}${mSuffix}` });
-            if (maxDay > 7) activeWeeks.push({ id: 'W2', label: `8-${Math.min(14, maxDay)}${mSuffix}` });
-            if (maxDay > 14) activeWeeks.push({ id: 'W3', label: `15-${Math.min(21, maxDay)}${mSuffix}` });
-            if (maxDay > 21) activeWeeks.push({ id: 'W4', label: `22-${Math.min(28, maxDay)}${mSuffix}` });
-            if (maxDay > 28) activeWeeks.push({ id: 'W5', label: `29-${maxDay}${mSuffix}` });
-            if (activeWeeks.length === 0) activeWeeks.push({ id: 'W1', label: `1-7${mSuffix}` });
+            [[1, 7], [8, 14], [15, 21], [22, 28], [29, 31]].forEach(([start, end], i) => {
+              const a = Math.max(start, st.min), b = Math.min(end, st.max);
+              if (a <= b) activeWeeks.push({ id: `W${i + 1}`, label: `${a === b ? a : `${a}-${b}`}${mSuffix}` });
+            });
             return activeWeeks;
           };
 
@@ -2125,7 +2232,8 @@
             if (!reportData) return null;
             const isMonthly = viewMode === 'monthly';
             const { activeMonths, monthLabels, monthStats } = reportData;
-            const periodLabel = isMonthly ? 'รวมทุกเดือน' : (monthLabels[selectedMonthKey] || selectedMonthKey);
+            const rangeLabel = (dateFrom || dateTo) ? `${formatThaiDate(dateFrom || firstDate)} - ${formatThaiDate(dateTo || lastDate)}` : 'รวมทุกเดือน';
+            const periodLabel = isMonthly ? rangeLabel : (monthLabels[selectedMonthKey] || rangeLabel);
             const cols = isMonthly
               ? activeMonths.map(mk => ({ id: mk, label: monthLabels[mk] }))
               : getWeekLabels(selectedMonthKey, monthStats);
@@ -2162,7 +2270,7 @@
                   catName,
                   catData,
                   catIdx,
-                  colorData: getCategoryColor(catIdx),
+                  colorData: getCategoryColor(catData.colorIdx),
                   filteredItems,
                   catQty,
                   catNet
@@ -2322,7 +2430,8 @@
               wsSum.columns = sumCols;
 
               const sumHeader = wsSum.getRow(2);
-              const headerVals = ['', `สรุปยอดรวมตามหมวดสินค้า (${periodLabel})`];
+              const filterNote = [selectedCats && `เฉพาะ ${visibleCategories.length} หมวด`, searchTerm && `ค้นหา "${searchInput.trim()}"`].filter(Boolean).join(', ');
+              const headerVals = ['', `สรุปยอดรวมตามหมวดสินค้า (${periodLabel})${filterNote ? ` ${filterNote}` : ''}`];
               cols.forEach(col => headerVals.push(col.label));
               headerVals.push('จำนวนขายรวม', 'ยอดขายสุทธิ', '% สัดส่วน');
               sumHeader.values = headerVals;
@@ -2436,7 +2545,7 @@
               const url = window.URL.createObjectURL(blob);
               const a = document.createElement('a'); a.href = url;
               a.download = isMonthly
-                ? `Category_Report_Monthly_${currentBranchName}.xlsx`
+                ? `Category_Report_Monthly_${dateFrom || dateTo ? `${dateFrom || firstDate}_${dateTo || lastDate}_` : ''}${currentBranchName}.xlsx`
                 : `Category_Report_Weekly_${selectedMonthKey}_${currentBranchName}.xlsx`;
               a.click(); window.URL.revokeObjectURL(url);
             } catch (err) { alert('เกิดข้อผิดพลาดในการสร้างไฟล์ Excel'); } finally { setIsExporting(false); }
@@ -2476,14 +2585,55 @@
           const renderViewControls = () => (
             <div className="flex flex-wrap items-center gap-3">
               <div className="flex bg-gray-200 p-1 rounded-lg">
-                <button onClick={() => setViewMode('monthly')} className={`px-4 py-1.5 text-sm font-medium rounded-md transition-all ${viewMode === 'monthly' ? 'bg-white shadow text-blue-600' : 'text-gray-600 hover:text-gray-800'}`}>สรุปรายเดือน (รวมทุกเดือน)</button>
+                <button onClick={() => setViewMode('monthly')} className={`px-4 py-1.5 text-sm font-medium rounded-md transition-all ${viewMode === 'monthly' ? 'bg-white shadow text-blue-600' : 'text-gray-600 hover:text-gray-800'}`}>สรุปรายเดือน</button>
                 <button onClick={() => setViewMode('weekly')} className={`px-4 py-1.5 text-sm font-medium rounded-md transition-all ${viewMode === 'weekly' ? 'bg-white shadow text-orange-600' : 'text-gray-600 hover:text-gray-800'}`}>ดูรายสัปดาห์ (แยกเดือน)</button>
               </div>
-              {viewMode === 'weekly' && reportData.activeMonths.length > 0 && (
+              {viewMode === 'weekly' && reportData.activeMonths.length > 1 && (
                 <select value={selectedMonthKey} onChange={(e) => setSelectedMonthKey(e.target.value)} className="border border-gray-300 bg-white rounded-lg px-3 py-1.5 text-sm font-medium text-gray-700 shadow-sm focus:ring-2 focus:ring-orange-500 outline-none cursor-pointer">
                   {reportData.activeMonths.map(mk => (<option key={mk} value={mk}>{reportData.monthLabels[mk]}</option>))}
                 </select>
               )}
+            </div>
+          );
+
+          const fullMonth = dataMonths.find(mk => dateFrom === `${mk}-01` && dateTo === monthEnd(mk));
+          const monthValue = !dateFrom && !dateTo ? 'all' : (fullMonth || 'custom');
+          const hasFilter = dateFrom || dateTo || selectedCats || searchInput;
+          const inputClass = "w-full border border-gray-300 bg-white rounded-lg px-3 py-2 text-sm font-medium text-gray-700 shadow-sm";
+          const quickRanges = [['วันล่าสุด', 0], ['7 วันล่าสุด', 6], ['30 วันล่าสุด', 29]];
+
+          const renderFilterBar = () => (
+            <div className="bg-white rounded-2xl shadow-sm border border-gray-200 px-5 py-4 mb-4 relative z-30">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
+                <label className="lg:col-span-2 text-xs font-bold text-gray-600">เดือน
+                  <select value={monthValue} onChange={(e) => e.target.value === 'all' ? applyRange('', '') : applyRange(`${e.target.value}-01`, monthEnd(e.target.value))} className={`${inputClass} mt-1`}>
+                    <option value="all">ทุกเดือน</option>
+                    {monthValue === 'custom' && <option value="custom" disabled>กำหนดเอง</option>}
+                    {[...dataMonths].reverse().map(mk => <option key={mk} value={mk}>{TH_MONTHS[Number(mk.slice(5)) - 1]} {mk.slice(0, 4)}</option>)}
+                  </select>
+                </label>
+                <label className="lg:col-span-2 text-xs font-bold text-gray-600">ตั้งแต่วันที่
+                  <input type="date" value={dateFrom || firstDate} min={firstDate} max={lastDate} onChange={(e) => { const v = e.target.value; if (v) applyRange(v, dateTo && dateTo < v ? v : dateTo || lastDate); }} className={`${inputClass} mt-1`} />
+                </label>
+                <label className="lg:col-span-2 text-xs font-bold text-gray-600">ถึงวันที่
+                  <input type="date" value={dateTo || lastDate} min={firstDate} max={monthEnd(lastDate.slice(0, 7))} onChange={(e) => { const v = e.target.value; if (v) applyRange(dateFrom > v ? v : dateFrom || firstDate, v); }} className={`${inputClass} mt-1`} />
+                </label>
+                <div className="lg:col-span-3 text-xs font-bold text-gray-600">หมวดสินค้า
+                  <div className="mt-1"><CategoryPicker options={categoryOptions} selected={selectedCats} onChange={setSelectedCats} /></div>
+                </div>
+                <label className="sm:col-span-2 lg:col-span-3 text-xs font-bold text-gray-600">ค้นหาเมนู
+                  <input type="search" list="menuNameList" value={searchInput} onChange={(e) => setSearchInput(e.target.value)} placeholder="เช่น แซลมอน ซาชิมิ" className={`${inputClass} mt-1`} />
+                  <datalist id="menuNameList">{menuNames.map(n => <option key={n} value={n} />)}</datalist>
+                </label>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 mt-3 text-xs">
+                {quickRanges.map(([label, back]) => (
+                  <button key={label} type="button" onClick={() => { const from = addDays(lastDate, -back); applyRange(from < firstDate ? firstDate : from, lastDate); }} className="px-3 py-1.5 rounded-md border border-gray-300 text-gray-700 font-medium hover:bg-gray-50">{label}</button>
+                ))}
+                <span className="text-gray-500 ml-1">{currentBranchName === 'รวมทุกสาขา' ? 'มีข้อมูล' : 'สาขานี้มีข้อมูล'} {formatThaiDate(firstDate)} - {formatThaiDate(lastDate)}</span>
+                {searchTerm && <span className="text-gray-700 font-bold">พบ {matchedMenus.size} เมนู</span>}
+                {hasFilter && <button type="button" onClick={clearFilters} className="ml-auto text-red-600 font-bold hover:underline">ล้างตัวกรอง</button>}
+              </div>
             </div>
           );
 
@@ -2529,6 +2679,7 @@
 
                 <main className="p-4 md:p-6 max-w-[1600px] mx-auto">
                     <div className="fade-in">
+                      {renderFilterBar()}
                       <div className="bg-white rounded-2xl shadow-sm border border-gray-200 px-5 py-3.5 flex flex-col sm:flex-row justify-between items-center gap-3">
                         <div className="flex items-center gap-2 text-sm font-semibold text-gray-700">
                           <i className="fas fa-filter text-orange-500"></i>
@@ -2577,7 +2728,7 @@
                             {visibleCategories.length === 0 ? (
                               <tbody>
                                 <tr>
-                                  <td colSpan={colSpanGroup * 2 + 1} className="p-10 text-center text-gray-400 bg-white">ไม่มีรายการสินค้าที่มียอดขายในช่วงเวลานี้</td>
+                                  <td colSpan={colSpanGroup * 2 + 1} className="p-10 text-center text-gray-400 bg-white">ไม่พบรายการที่ตรงกับตัวกรอง ลองขยายช่วงวันที่ เลือกหมวดเพิ่ม หรือกด "ล้างตัวกรอง"</td>
                                 </tr>
                               </tbody>
                             ) : visibleCategories.map(({ catName, catData, colorData: theme, filteredItems }) => {
@@ -2668,8 +2819,11 @@
           );
         };
 
-        const root = ReactDOM.createRoot(document.getElementById('root'));
-        root.render(<App />);
+        // เริ่ม React หลังสคริปต์นี้รันจบ เพราะ Adblock Plus จะหยุดสคริปต์ inline ที่เรียก addEventListener ระหว่างรัน (หน้าจะว่าง)
+        setTimeout(() => {
+          const root = ReactDOM.createRoot(document.getElementById('root'));
+          root.render(<App />);
+        }, 0);
     </script>
 
     <script>
